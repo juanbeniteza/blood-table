@@ -1,0 +1,189 @@
+namespace blood_table
+
+/// The most rows one answer carries; `row_count` still reports the real total.
+pub const MAX_ROWS: u64 = 1000
+
+/// JavaScript numbers are exact up to 2^53; larger integers travel as text.
+priv const MAX_SAFE_INT: i64 = 9_007_199_254_740_992
+
+/// The opened file. A CSV file is loaded into one in-memory table, so both
+/// kinds answer the same SQL. The database is only ever asked to `query`,
+/// which refuses everything but a read.
+pub linear struct Source {
+    pub name: str,
+    pub kind: str,
+    pub db: bsqlite.Database,
+}
+
+/// Why the file could not be opened, ready to print.
+pub struct OpenError { pub message: str }
+
+/// A request that cannot be answered, with its 4xx status.
+pub struct ApiError {
+    pub status: u16,
+    pub message: str,
+}
+
+/// Open `path` read-only, choosing CSV by its extension and SQLite otherwise.
+pub fn Source.open(path: str) -> Source needs { std.sys.Fs } fails { OpenError } {
+    let name = std.path.file_name(path) ?? path.clone()
+    if !(std.sys.Fs.exists(path) ?? true) { fail OpenError { message: "$path: no such file" } }
+    let is_csv = std.text.eq_ignore_ascii_case(std.path.extension(path) ?? "", "csv")
+    if is_csv {
+        let db = load_csv(path, name[0..name.len() - 4])?
+        return Source { name, kind: "csv", db: move db }
+    }
+    let db = try { bsqlite.Database.open(path)? } catch {
+        e => fail OpenError { message: "$path: ${bsqlite.error_text(e)}" }
+    }
+    Source { name, kind: "sqlite", db: move db }
+}
+
+pub fn Source.close(move src: Source) needs { std.sys.Fs } {
+    let Source { db, .. } = move src
+    bsqlite.Database.close(move db)
+}
+
+/// The user tables, by name.
+pub fn Source.tables(mut src: Source) -> Vec<str> needs { std.sys.Fs } fails { ApiError } {
+    let set = src.read("SELECT name FROM sqlite_schema WHERE type = 'table' AND substr(name, 1, 7) <> 'sqlite_' ORDER BY name")?
+    let names: Vec<str> = []
+    for row in set.rows {
+        if row.vals[0] is .Text(name) { names.push(std.text.from_utf8_lossy(name)) }
+    }
+    names
+}
+
+/// `{"file":..,"kind":..,"tables":[{"name":..,"rows":N or null}]}`
+pub fn Source.meta_json(mut src: Source) -> std.bytes.Bytes needs { std.sys.Fs } fails { ApiError } {
+    let names = src.tables()?
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"file\":")
+    std.json.push_str(mut out, src.name)
+    out.push_str(",\"kind\":")
+    std.json.push_str(mut out, src.kind)
+    out.push_str(",\"tables\":[")
+    for i in 0..names.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_str("{\"name\":")
+        std.json.push_str(mut out, names[i])
+        out.push_str(",\"rows\":")
+        // A table the engine cannot read must not hide the others.
+        let rows: Option<i64> = try src.count_rows(names[i])
+        if rows is .Some(n) { out.push_i64(n) } else { out.push_str("null") }
+        out.push_byte('}')
+    }
+    out.push_str("]}")
+    out
+}
+
+/// The first [[MAX_ROWS]] rows of one table.
+pub fn Source.rows_json(mut src: Source, table: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { ApiError } {
+    if !src.tables()?.contains(table) {
+        fail ApiError { status: 404, message: "unknown table: $table" }
+    }
+    let total = src.count_rows(table)?
+    let set = src.read("SELECT * FROM ${quoted(table)} LIMIT $MAX_ROWS")?
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"table\":")
+    std.json.push_str(mut out, table)
+    out.push_byte(',')
+    push_rows(mut out, set, total.to_u64())
+    out.push_byte('}')
+    out
+}
+
+/// Run one read-only statement and report how long the engine took.
+pub fn Source.query_json(mut src: Source, sql: str) -> std.bytes.Bytes needs { std.sys.Fs, std.sys.Clock } fails { ApiError } {
+    if sql.trim().is_empty() { fail ApiError { status: 400, message: "enter a SQL query first" } }
+    if is_write(sql) {
+        fail ApiError { status: 403, message: "read-only: only SELECT, WITH and VALUES queries can run here" }
+    }
+    let start = std.sys.Clock.now()
+    let set = src.read(sql)?
+    let ms = (std.sys.Clock.now() - start).to_f64() / 1_000_000.0
+    let out = std.bytes.Bytes.new()
+    out.push_byte('{')
+    push_rows(mut out, set, set.rows.len())
+    let time = ""
+    std.text.push_f64(mut time, ms, 3)
+    out.push_str(",\"ms\":$time}")
+    out
+}
+
+priv fn Source.read(mut src: Source, sql: str) -> bsqlite.RowSet needs { std.sys.Fs } fails { ApiError } {
+    try { src.db.query(sql)? } catch {
+        e => fail ApiError { status: 400, message: sql_message(e, sql) }
+    }
+}
+
+priv fn Source.count_rows(mut src: Source, table: str) -> i64 needs { std.sys.Fs } fails { ApiError } {
+    let set = src.read("SELECT COUNT(*) FROM ${quoted(table)}")?
+    if set.rows[0].vals[0] is .Int(n) { n } else { 0 }
+}
+
+/// A quoted SQL identifier.
+priv fn quoted(name: str) -> str { "\"${name.replace("\"", "\"\"")}\"" }
+
+/// Whether the statement starts with a word that changes data or the session.
+/// This only picks a clearer message: the engine's `query` refuses writes itself.
+priv fn is_write(sql: str) -> bool {
+    let text = sql.trim()
+    let end: u64 = 0
+    while end < text.len() && std.text.is_ascii_alpha(text.byte(end)) { end += 1 }
+    let word = std.text.ascii_upper_str(text[0..end].clone())
+    let writes: Vec<str> = [
+        "INSERT", "UPDATE", "DELETE", "REPLACE", "CREATE", "DROP", "ALTER", "PRAGMA", "ATTACH",
+        "DETACH", "VACUUM", "REINDEX", "ANALYZE", "BEGIN", "COMMIT", "ROLLBACK", "SAVEPOINT", "RELEASE",
+    ]
+    writes.contains(word)
+}
+
+priv fn sql_message(e: bsqlite.Error, sql: str) -> str {
+    match e {
+        .Sql(at) => {
+            if at >= sql.len() { return "SQL syntax error: the query ends too early" }
+            let from = sql.floor_char_boundary(at)
+            let to = sql.floor_char_boundary(std.num.min(from + 24, sql.len()))
+            "SQL syntax error near: ${sql[from..to].trim()}"
+        }
+        .NotFound => "no such table, column or function"
+        _ => bsqlite.error_text(e)
+    }
+}
+
+/// `"columns":[..],"rows":[[..]],"row_count":N`
+priv fn push_rows(mut out: std.bytes.Bytes, set: bsqlite.RowSet, total: u64) {
+    out.push_str("\"columns\":[")
+    for i in 0..set.columns.len() {
+        if i > 0 { out.push_byte(',') }
+        std.json.push_str(mut out, set.columns[i].name)
+    }
+    out.push_str("],\"rows\":[")
+    for r in 0..std.num.min(set.rows.len(), MAX_ROWS) {
+        out.push_str(if r > 0 { ",[" } else { "[" })
+        for c in 0..set.rows[r].vals.len() {
+            if c > 0 { out.push_byte(',') }
+            push_cell(mut out, set.rows[r].vals[c])
+        }
+        out.push_byte(']')
+    }
+    out.push_str("],\"row_count\":$total")
+}
+
+priv fn push_cell(mut out: std.bytes.Bytes, cell: bsqlite.OwnedVal) {
+    match cell {
+        .Null => out.push_str("null")
+        .Int(n) => {
+            if n > MAX_SAFE_INT || n < -MAX_SAFE_INT { out.push_str("\"$n\"") } else { out.push_i64(n) }
+        }
+        .Real(x) => {
+            if !std.f64.is_finite(x) { out.push_str("null"); return }
+            let text = ""
+            std.text.push_f64_shortest(mut text, x)
+            out.push_str(text)
+        }
+        .Text(bytes) => std.json.push_str(mut out, std.text.from_utf8_lossy(bytes))
+        .Blob(bytes) => out.push_str("\"<${bytes.len()} byte blob>\"")
+    }
+}

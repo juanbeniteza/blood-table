@@ -1,0 +1,59 @@
+namespace blood_table
+
+priv const USAGE: str = "usage: blood-table <file.db | file.sqlite | file.csv> [--port 8080]"
+
+pub struct Options {
+    pub path: str,
+    pub port: u16 = 8080,
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        let options = parse_args(std.os.args())?
+        run(options)?
+        0
+    } catch {
+        OpenError { message } => {
+            std.sys.Stdio.eprintln("blood-table: $message")
+            1
+        }
+    }
+}
+
+priv fn parse_args(args: Vec<str>) -> Options fails { OpenError } {
+    let options = Options { path: "" }
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--port" && i + 1 < args.len() {
+            let port = std.num.parse_u16(args[i + 1]) ?? 0
+            if port == 0 { fail OpenError { message: "invalid port: ${args[i + 1]}" } }
+            options.port = port
+            i += 2
+        } else {
+            if args[i].starts_with("-") || !options.path.is_empty() { fail OpenError { message: USAGE } }
+            options.path = args[i].clone()
+            i += 1
+        }
+    }
+    if options.path.is_empty() { fail OpenError { message: USAGE } }
+    options
+}
+
+priv fn run(options: Options) needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { OpenError } {
+    let src = Source.open(options.path)?
+    provide { Browser(move src) } {
+        try {
+            // Bind before printing, so the URL is only shown when it works.
+            let listener = http.listen_on(http.LOOPBACK, options.port)?
+            defer { std.sys.Net.close(move listener) ?? () }
+            std.sys.Stdio.write_out("blood-table: http://127.0.0.1:${options.port}\n")?
+            // http refuses bodies over `max_body` in plain text. Accepting more
+            // than MAX_SQL here lets `sql_body` answer in JSON instead.
+            let config = http.Config { max_body: 16 * 1024 * 1024 }
+            http.serve_on(listener, http.ServeOptions { config }) { _ => http.TickAction.Continue }?
+        } catch {
+            std.sys.IoError { .. } => fail OpenError { message: "cannot serve on port ${options.port}: is it in use?" }
+            conflict => fail OpenError { message: std.text.show(conflict) }
+        }
+    }
+}

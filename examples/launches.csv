@@ -1,0 +1,37 @@
+product,category,launched,upvotes,comments,pricing,open_source
+Tinyforge,Productivity,2026-01-11,260,5,Freemium,no
+Wavelet,AI,2026-01-15,302,34,Freemium,yes
+Hexpad,Design,2026-01-23,1798,229,Freemium,no
+Juniper Docs,Productivity,2026-01-26,593,38,Paid,no
+Nimbus Board,Developer Tools,2026-01-28,212,7,Paid,no
+Driftnote,Analytics,2026-02-19,402,51,Free,no
+Ember Mail,AI,2026-02-24,646,32,Free,yes
+Opal Charts,Open Source,2026-02-24,1006,160,Paid,no
+Hopscotch,Developer Tools,2026-04-09,253,45,Paid,yes
+Stackcat,Developer Tools,2026-04-19,1892,248,Free,no
+Slate Forms,Productivity,2026-04-26,169,27,Free,yes
+Quillbase,Developer Tools,2026-05-07,1663,7,Free,yes
+Fernwork,Open Source,2026-06-04,169,21,Paid,no
+Clearpath,Open Source,2026-06-06,116,21,Free,no
+Glasshouse,Analytics,2026-06-10,196,30,Free,yes
+Northstar Notes,Productivity,2026-06-10,1547,110,Free,no
+Brightlane,Design,2026-06-16,1793,195,Freemium,no
+Lattice,AI,2026-06-20,197,14,Free,yes
+Umbra Auth,Open Source,2026-06-20,330,24,Free,no
+Orbitrack,Analytics,2026-06-23,258,30,Free,yes
+Vellum,Analytics,2026-06-27,1090,96,Free,yes
+Ripple Chat,AI,2026-07-02,897,139,Free,yes
+Pixelmint,Developer Tools,2026-07-03,890,8,Paid,yes
+Kitewire,Productivity,2026-07-06,504,39,Freemium,no
+Swiftform,Analytics,2026-08-01,1077,5,Paid,no
+Tidal CLI,Productivity,2026-08-05,527,29,Free,yes
+Lumen UI,Analytics,2026-08-09,1233,105,Free,no
+Inkwell,Analytics,2026-08-10,1715,152,Paid,no
+Pinecone Tasks,Developer Tools,2026-09-04,1249,202,Freemium,no
+Granite CI,Open Source,2026-09-10,602,64,Freemium,yes
+Moss DB,Productivity,2026-09-16,1621,135,Free,no
+Tundra Ops,AI,2026-09-26,1777,79,Freemium,yes
+Quartz Time,Productivity,2026-09-27,634,40,Free,no
+Marble API,Open Source,2026-10-04,455,62,Free,no
+Parcelbox,AI,2026-11-15,456,75,Free,no
+Cobalt Sync,Developer Tools,2026-11-24,1171,24,Free,yes

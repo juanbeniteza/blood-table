@@ -1,0 +1,154 @@
+namespace blood_table
+
+priv const STORE: str = "examples/store.db"
+priv const LAUNCHES: str = "examples/launches.csv"
+
+/// One in-process request against a freshly opened file.
+priv fn request(file: str, method: http.Method, target: str, body: str = "") -> (u16, str) needs { std.sys.Fs, std.sys.Clock } fails { OpenError } {
+    let src = Source.open(file)?
+    provide { Browser(move src) } {
+        let res = http.call(method, target, "", body)
+        (res.status, std.text.from_utf8_lossy(http.Body.as_bytes(res.body)))
+    }
+}
+
+test "meta lists the store's tables with their row counts" {
+    provide { std.sys.Host } {
+        let (status, body) = request(STORE, .Get, "/api/meta")?
+        assert status == 200
+        assert body.contains("\"file\":\"store.db\",\"kind\":\"sqlite\"")
+        assert body.contains("{\"name\":\"orders\",\"rows\":120}")
+        assert body.contains("\"name\":\"categories\"")
+        assert body.contains("\"name\":\"customers\"")
+        assert body.contains("\"name\":\"products\"")
+    }
+}
+
+test "a CSV file is one table named after the file" {
+    provide { std.sys.Host } {
+        let (status, body) = request(LAUNCHES, .Get, "/api/meta")?
+        assert status == 200
+        assert body == "{\"file\":\"launches.csv\",\"kind\":\"csv\",\"tables\":[{\"name\":\"launches\",\"rows\":36}]}"
+        let (_, rows) = request(LAUNCHES, .Get, "/api/rows?table=launches")?
+        assert rows.contains("\"columns\":[\"product\",\"category\",\"launched\",\"upvotes\",\"comments\",\"pricing\",\"open_source\"]")
+        assert rows.contains("[\"Tinyforge\",\"Productivity\",\"2026-01-11\",260,5,\"Freemium\",\"no\"]")
+        assert rows.contains("\"row_count\":36}")
+    }
+}
+
+test "rows returns one table" {
+    provide { std.sys.Host } {
+        let (status, body) = request(STORE, .Get, "/api/rows?table=categories")?
+        assert status == 200
+        assert body.starts_with("{\"table\":\"categories\",\"columns\":[\"id\",\"name\"],\"rows\":[[1,\"")
+    }
+}
+
+test "a query aggregates and reports its time" {
+    provide { std.sys.Host } {
+        let sql = "SELECT SUM(n), COUNT(*) > 1 FROM (SELECT status, COUNT(*) AS n FROM orders GROUP BY status)"
+        let (status, body) = request(STORE, .Post, "/api/query", sql)?
+        assert status == 200
+        assert body.contains("\"rows\":[[120,1]],\"row_count\":1,\"ms\":")
+    }
+}
+
+test "SQL works on a CSV file with typed columns" {
+    provide { std.sys.Host } {
+        let (status, body) = request(LAUNCHES, .Post, "/api/query", "SELECT COUNT(*), typeof(MAX(upvotes)) FROM launches;")?
+        assert status == 200
+        assert body.contains("\"rows\":[[36,\"integer\"]]")
+    }
+}
+
+test "long results are capped but counted" {
+    provide { std.sys.Host } {
+        let (status, body) = request(STORE, .Post, "/api/query", "SELECT a.id FROM orders a, orders b")?
+        assert status == 200
+        assert body.contains("\"row_count\":14400")
+        assert body.split("],[").len() == MAX_ROWS
+    }
+}
+
+test "bad requests get a JSON error and a 4xx status" {
+    provide { std.sys.Host } {
+        let (syntax, syntax_body) = request(STORE, .Post, "/api/query", "SELEC 1")?
+        assert syntax == 400
+        assert syntax_body.starts_with("{\"error\":\"SQL syntax error")
+        let (missing, missing_body) = request(STORE, .Get, "/api/rows?table=nope")?
+        assert missing == 404
+        assert missing_body == "{\"error\":\"unknown table: nope\"}"
+        let (no_table, _) = request(STORE, .Get, "/api/rows")?
+        assert no_table == 400
+        let (empty, _) = request(STORE, .Post, "/api/query", " ")?
+        assert empty == 400
+        let (long, long_body) = request(STORE, .Post, "/api/query", "x".repeat(MAX_SQL + 1))?
+        assert long == 413
+        assert long_body.starts_with("{\"error\":")
+        let (path, path_body) = request(STORE, .Get, "/nope")?
+        assert path == 404
+        assert path_body == "{\"error\":\"not found\"}"
+        let (method, _) = request(STORE, .Get, "/api/query")?
+        assert method == 405
+    }
+}
+
+test "write statements are refused and change nothing" {
+    provide { std.sys.Host } {
+        let writes: Vec<str> = [
+            "DELETE FROM launches",
+            "-- hidden\nDELETE FROM launches",
+            "WITH x AS (SELECT 1) DELETE FROM launches",
+            "DELETE FROM launches RETURNING *",
+            "SELECT 1; DELETE FROM launches",
+        ]
+        // The in-memory CSV table is the writable one, so it is the hard case.
+        let src = Source.open(LAUNCHES)?
+        provide { Browser(move src) } {
+            for sql in writes {
+                let res = http.call(.Post, "/api/query", "", sql)
+                assert res.status == 400 || res.status == 403
+            }
+            let meta = http.call(.Get, "/api/meta")
+            assert std.text.from_utf8_lossy(http.Body.as_bytes(meta.body)).contains("\"rows\":36")
+        }
+        let (status, body) = request(STORE, .Post, "/api/query", "DELETE FROM orders")?
+        assert status == 403
+        assert body.contains("read-only")
+    }
+}
+
+test "the page embeds its first table and no external URL" {
+    provide { std.sys.Host } {
+        let (status, body) = request(STORE, .Get, "/")?
+        assert status == 200
+        assert body.contains("\"rows\":{\"table\":\"products\"")
+        assert !body.contains("http://") && !body.contains("https://")
+    }
+}
+
+test "a missing or unreadable file fails to open" {
+    provide { std.sys.Host } {
+        let missing = try request("examples/none.db", .Get, "/")
+        assert missing is .Err(OpenError { message }) && message == "examples/none.db: no such file"
+        let not_sqlite = try request("package.blood", .Get, "/")
+        assert not_sqlite is .Err(_)
+    }
+}
+
+test "arguments" {
+    let options = parse_args(["a.db", "--port", "9000"])?
+    assert options.path == "a.db" && options.port == 9000
+    assert parse_args(["a.db"])?.port == 8080
+    assert (try parse_args([])) is .Err(_)
+    assert (try parse_args(["a.db", "--port", "99999"])) is .Err(_)
+}
+
+test "CSV values keep codes as text" {
+    assert value_type("42") == .Integer
+    assert value_type("-1.5") == .Real
+    assert value_type("007") == .Text
+    assert value_type("2026-01-11") == .Text
+    assert value_type("99999999999999999999") == .Text
+    assert column_names([["a", "", "A"], ["1", "2", "3", "4"]]) == ["a", "column_2", "A_2", "column_4"]
+}

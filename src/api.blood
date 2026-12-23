@@ -1,0 +1,113 @@
+namespace blood_table
+
+/// The longest SQL text `/api/query` accepts, in bytes.
+pub const MAX_SQL: u64 = 65536
+
+priv const ROUTE_INDEX: u32 = 0
+priv const ROUTE_META: u32 = 1
+priv const ROUTE_ROWS: u32 = 2
+priv const ROUTE_QUERY: u32 = 3
+
+/// The web app over one opened file, which it owns and closes.
+pub layer Browser(move src: Source): http.App needs { std.sys.Fs, std.sys.Clock } {
+    let shared: std.sync.Shared<std.sync.Mutex<Source>> = std.sync.Shared.new_mutex(move src)
+    defer close_shared(move shared)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", ROUTE_INDEX)?
+        b.add(.Get, "/api/meta", ROUTE_META)?
+        b.add(.Get, "/api/rows", ROUTE_ROWS)?
+        b.add(.Post, "/api/query", ROUTE_QUERY)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) {
+            res.body = .Text(error_body(if res.status == 405 { "method not allowed" } else { "not found" }))
+            return http.Response.with_content_type(move res, "application/json")
+        }
+        std.sync.Shared.with_mutex(shared) { mut src => answer(mut src, req) }
+    }
+}
+
+priv fn close_shared(move shared: std.sync.Shared<std.sync.Mutex<Source>>) needs { std.sys.Fs } {
+    std.sync.Shared.release_mutex_with(move shared) { move src => Source.close(move src) }
+}
+
+priv fn answer(mut src: Source, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock } {
+    if req.route_id() == ROUTE_INDEX { return page(mut src) }
+    try {
+        let body = match req.route_id() {
+            ROUTE_META => src.meta_json()?
+            ROUTE_ROWS => src.rows_json(table_param(req)?)?
+            _ => src.query_json(sql_body(req)?)?
+        }
+        respond(200, "application/json", move body)
+    } catch {
+        ApiError { status, message } => {
+            http.Response.with_content_type(http.Response.text(status, error_body(move message)), "application/json")
+        }
+    }
+}
+
+priv fn respond(status: u16, content_type: str, move body: std.bytes.Bytes) -> http.Response {
+    let res = http.Response.bytes(status, std.bytes.Bytes.into_vec(move body))
+    http.Response.with_header(http.Response.with_content_type(move res, content_type), "Cache-Control", "no-store")
+}
+
+@derive(std.Json)
+priv struct ErrorBody { error: str }
+
+priv fn error_body(move message: str) -> str {
+    std.json.encode(ErrorBody { error: move message })
+}
+
+priv fn table_param(req: http.Request) -> str fails { ApiError } {
+    let bad = ApiError { status: 400, message: "pass a table name: /api/rows?table=NAME" }
+    let pairs = try { http.parse_query_pairs(std.text.from_utf8_lossy(req.query()))? } catch { _ => fail bad }
+    for (key, value) in pairs {
+        if key == "table" { return value.clone() }
+    }
+    fail bad
+}
+
+priv fn sql_body(req: http.Request) -> str fails { ApiError } {
+    let body = req.body_bytes()
+    if body.len > MAX_SQL { fail ApiError { status: 413, message: "the query is longer than $MAX_SQL bytes" } }
+    try { std.text.from_utf8_slice(body)? } catch {
+        std.Malformed { .. } => fail ApiError { status: 400, message: "the query is not valid UTF-8" }
+    }
+}
+
+/// The page with its first table already inside, so the first paint is full.
+priv fn page(mut src: Source) -> http.Response needs { std.sys.Fs } {
+    let html = std.bytes.Bytes.new()
+    html.push_str(PAGE_HEAD)
+    // Without this data the page asks the API and shows its error message.
+    match (try first_view(mut src)) {
+        .Ok(data) => html.push_bytes(data)
+        .Err(_) => html.push_str("null")
+    }
+    html.push_str(PAGE_TAIL)
+    respond(200, "text/html; charset=utf-8", move html)
+}
+
+/// `{"meta":..,"rows":..}` for `products` or else the first table, with `<`
+/// escaped so no value can close the script element around it.
+priv fn first_view(mut src: Source) -> std.bytes.Bytes needs { std.sys.Fs } fails { ApiError } {
+    let names = src.tables()?
+    let json = std.bytes.Bytes.new()
+    json.push_str("{\"meta\":")
+    json.push_bytes(src.meta_json()?)
+    json.push_str(",\"rows\":")
+    if names.is_empty() {
+        json.push_str("null")
+    } else {
+        json.push_bytes(src.rows_json(if names.contains("products") { "products" } else { names[0] })?)
+    }
+    json.push_byte('}')
+    let safe = std.bytes.Bytes.with_capacity(json.len())
+    for b in json.view_of() {
+        if b == '<' { safe.push_str("\\u003c") } else { safe.push_byte(b) }
+    }
+    safe
+}

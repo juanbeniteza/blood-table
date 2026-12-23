@@ -1,0 +1,129 @@
+namespace blood_table
+
+/// A column's narrowest type that keeps every value as written.
+@derive(Copy, std.Eq)
+priv enum ColumnType { Integer, Real, Text }
+
+/// Load a CSV file into an in-memory database holding one table, `table`.
+priv fn load_csv(path: str, table: str) -> bsqlite.Database needs { std.sys.Fs } fails { OpenError } {
+    let data = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => fail OpenError { message: "$path: cannot read the file" }
+    }
+    let records: Vec<Vec<str>> = []
+    try {
+        csv.for_each_record(data.view_of(), csv.Options {}) { _, rec =>
+            let fields: Vec<str> = []
+            for i in 0..rec.len() { fields.push(std.text.from_utf8_lossy(rec.field(i))) }
+            records.push(move fields)
+        }?
+    } catch {
+        e => fail OpenError { message: "$path: malformed CSV: ${csv_message(e)}" }
+    }
+    if records.is_empty() { fail OpenError { message: "$path: the CSV file is empty" } }
+
+    let db = try { bsqlite.Database.open_memory_rw()? } catch { e => fail import_error(path, e) }
+    match (try fill_table(mut db, table, records)) {
+        .Ok(_) => db
+        .Err(e) => {
+            bsqlite.Database.close(move db)
+            fail import_error(path, e)
+        }
+    }
+}
+
+priv fn csv_message(e: csv.Error) -> str {
+    match e {
+        .UnclosedQuote { line, .. } => "unclosed quote on line $line"
+        .BareQuote { line, .. } => "stray quote on line $line"
+        .TrailingAfterQuote { line, .. } => "text after a closing quote on line $line"
+        .FieldTooLarge { line, .. } => "field too large on line $line"
+        .TooManyFields { line, .. } => "too many fields on line $line"
+    }
+}
+
+priv fn import_error(path: str, e: bsqlite.Error) -> OpenError {
+    OpenError { message: "$path: cannot load the CSV: ${bsqlite.error_text(e)}" }
+}
+
+/// `records[0]` is the header; short rows are padded with NULL.
+priv fn fill_table(mut db: bsqlite.Database, table: str, records: Vec<Vec<str>>) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let names = column_names(records)
+    let types: Vec<ColumnType> = []
+    let columns: Vec<str> = []
+    let marks: Vec<str> = []
+    for c in 0..names.len() {
+        let kind = column_type(records, c)
+        let decl = match kind { .Integer => "INTEGER", .Real => "REAL", .Text => "TEXT" }
+        types.push(kind)
+        columns.push("${quoted(names[c])} $decl")
+        marks.push("?")
+    }
+    db.exec("CREATE TABLE ${quoted(table)} (${std.text.join(columns, ", ")})")?
+    let insert = "INSERT INTO ${quoted(table)} VALUES (${std.text.join(marks, ", ")})"
+    db.exec("BEGIN")?
+    for r in 1..records.len() {
+        let vals: Vec<bsqlite.OwnedVal> = []
+        for c in 0..names.len() {
+            vals.push(if c < records[r].len() { typed_value(records[r][c], types[c]) } else { .Null })
+        }
+        db.exec_params(insert, vals)?
+    }
+    let _ = db.exec("COMMIT")?
+}
+
+/// One distinct name per column: blanks become `column_N`, repeats get a suffix.
+priv fn column_names(records: Vec<Vec<str>>) -> Vec<str> {
+    let width: u64 = 0
+    for rec in records { width = std.num.max(width, rec.len()) }
+    let names: Vec<str> = []
+    let seen: Vec<str> = []
+    for c in 0..width {
+        let header = if c < records[0].len() { records[0][c].trim() } else { "" }
+        let base = if header.is_empty() { "column_${c + 1}" } else { header }
+        let name = base.clone()
+        let n: u64 = 2
+        while seen.contains(std.text.ascii_lower_str(name)) {
+            name = "${base}_$n"
+            n += 1
+        }
+        seen.push(std.text.ascii_lower_str(name))
+        names.push(name)
+    }
+    names
+}
+
+priv fn column_type(records: Vec<Vec<str>>, column: u64) -> ColumnType {
+    let kind = ColumnType.Integer
+    let any = false
+    for r in 1..records.len() {
+        if column >= records[r].len() || records[r][column].is_empty() { continue }
+        any = true
+        match value_type(records[r][column]) {
+            .Integer => ()
+            .Real => { kind = .Real }
+            .Text => { return .Text }
+        }
+    }
+    if any { kind } else { .Text }
+}
+
+/// Codes such as `007`, `+1` or an id too long for 64 bits stay text.
+priv fn value_type(s: str) -> ColumnType {
+    let digits = if s.starts_with("-") { s[1..s.len()] } else { s[0..s.len()] }
+    if digits.is_empty() || !std.text.is_ascii_digit(digits.byte(0)) { return .Text }
+    if digits.len() > 1 && digits.byte(0) == '0' && digits.byte(1) != '.' { return .Text }
+    if parse_int(s) is .Some(_) { return .Integer }
+    if digits.contains(".") && parse_real(s) is .Some(_) { .Real } else { .Text }
+}
+
+priv fn parse_int(s: str) -> Option<i64> { try std.num.parse_i64(s) }
+
+priv fn parse_real(s: str) -> Option<f64> { try std.num.parse_f64(s) }
+
+priv fn typed_value(s: str, kind: ColumnType) -> bsqlite.OwnedVal {
+    match kind {
+        .Text => bsqlite.OwnedVal.text(s)
+        .Integer => if parse_int(s) is .Some(n) { .Int(n) } else { .Null }
+        .Real => if parse_real(s) is .Some(x) { .Real(x) } else { .Null }
+    }
+}

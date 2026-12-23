@@ -1,0 +1,11 @@
+# Blood build store and caches
+.blood/
+# Compiled binary
+/blood-table
+# Local agent files
+.claude/
+# Logs and temp files
+*.log
+*.tmp
+*.swp
+.DS_Store

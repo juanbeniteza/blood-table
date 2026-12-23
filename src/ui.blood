@@ -1,0 +1,353 @@
+namespace blood_table
+
+/// The page up to its first data, which `page` writes between the two halves.
+priv const PAGE_HEAD: str = r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>blood-table</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0b0d12; --panel: #12151c; --raised: #1a1e27; --line: #262b37;
+  --text: #eef1f6; --muted: #98a1b3; --accent: #ff5c6c; --tint: #ff5c6c1f;
+  --mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; min-height: 100vh; display: grid; grid-template: 68px minmax(0, 1fr) / 272px minmax(0, 1fr);
+  background: var(--bg); color: var(--text);
+  font: 17px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+button, input, textarea { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+header { grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; padding: 0 28px; background: var(--panel); border-bottom: 1px solid var(--line); }
+h1 { margin: 0; font-size: 20px; letter-spacing: -.01em; }
+#file { font-family: var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#kind { padding: 2px 10px; border: 1px solid var(--line); border-radius: 7px; font-size: 14px; color: var(--muted); }
+
+nav { padding: 24px 16px; background: var(--panel); border-right: 1px solid var(--line); overflow: auto; }
+h2 { margin: 0; font-size: 16px; font-weight: 600; }
+nav h2 { padding: 0 12px 12px; color: var(--muted); }
+#tables { display: grid; gap: 4px; }
+#tables button { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; padding: 10px 12px; border: 0; border-radius: 9px; background: none; text-align: left; cursor: pointer; }
+#tables button:hover { background: var(--raised); }
+#tables button.active { background: var(--tint); font-weight: 600; }
+#tables span { overflow: hidden; text-overflow: ellipsis; }
+.badge { padding: 1px 9px; border-radius: 7px; background: var(--raised); color: var(--muted); font: 14px/1.6 var(--mono); }
+.active .badge { background: var(--accent); color: #16060a; font-weight: 600; }
+
+main { display: grid; grid-template: none / minmax(0, 1fr); align-content: start; gap: 24px; padding: 24px; min-height: 0; }
+.card { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.bar { display: flex; align-items: center; gap: 20px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.bar h2 { font-size: 19px; }
+#search { flex: 1; min-width: 0; padding: 10px 16px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; }
+::placeholder { color: var(--muted); opacity: 1; }
+.foot { padding: 13px 20px; border-top: 1px solid var(--line); color: var(--muted); font-variant-numeric: tabular-nums; }
+
+.scroll { flex: 1; min-height: 0; max-height: 70vh; overflow: auto; }
+table { width: 100%; border-collapse: separate; border-spacing: 0; }
+th { position: sticky; top: 0; background: var(--raised); border-bottom: 1px solid var(--line); text-align: left; font-weight: 600; white-space: nowrap; }
+th button { width: 100%; padding: 12px 20px; border: 0; background: none; font-weight: 600; text-align: inherit; cursor: pointer; }
+th button:hover, th[aria-sort] button { color: var(--accent); }
+th button:focus-visible { outline-offset: -2px; }
+.arrow { display: inline-block; width: 1em; margin: 0 4px; }
+th.num button { display: flex; flex-direction: row-reverse; }
+td { padding: 11px 20px; border-bottom: 1px solid var(--line); max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+tbody tr:hover td { background: var(--raised); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.num { font-family: var(--mono); font-size: 16px; }
+.null { color: var(--muted); font-style: italic; }
+.empty { padding: 48px 20px; text-align: center; color: var(--muted); }
+
+.editor { display: grid; gap: 14px; padding: 20px; border-bottom: 1px solid var(--line); }
+#chips { display: flex; flex-wrap: wrap; gap: 10px; }
+.chip { padding: 7px 14px; background: var(--raised); border: 1px solid var(--line); border-radius: 9px; font-size: 16px; cursor: pointer; }
+.chip:hover, .chip.active { border-color: var(--accent); }
+#sql { width: 100%; height: 212px; padding: 14px 16px; resize: vertical; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; font: 16px/1.6 var(--mono); tab-size: 2; }
+.actions { display: flex; align-items: center; gap: 16px; }
+#run { padding: 10px 26px; border: 0; border-radius: 9px; background: var(--accent); color: #16060a; font-weight: 700; cursor: pointer; }
+#run:hover { filter: brightness(1.1); }
+#status { margin-left: auto; font-family: var(--mono); font-size: 16px; font-variant-numeric: tabular-nums; }
+.hint { color: var(--muted); font-size: 15px; }
+.output { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.error { flex: none; margin: 16px 20px; padding: 12px 16px; border: 1px solid var(--accent); border-radius: 9px; background: var(--tint); overflow-wrap: anywhere; }
+[hidden] { display: none !important; }
+
+/* Wide: the page fills the viewport, data above SQL, and only the tables scroll. */
+@media (min-width: 1100px) {
+  body { height: 100vh; grid-template-rows: 56px minmax(0, 1fr); }
+  main { grid-template-rows: minmax(260px, 56fr) minmax(250px, 44fr); align-content: stretch; gap: 16px; padding: 16px; overflow: auto; }
+  .scroll { max-height: none; }
+  .bar { padding: 10px 20px; }
+  #search { padding-block: 8px; }
+  .foot { padding-block: 8px; }
+  th button { padding: 9px 14px; }
+  td { padding: 8px 14px; }
+  .sql { flex-direction: row; }
+  .editor { flex: 0 0 40%; min-width: 0; grid-template: auto minmax(56px, 1fr) auto / auto minmax(0, 1fr); gap: 10px 12px; padding: 14px 20px; border-bottom: 0; border-right: 1px solid var(--line); }
+  .editor h2 { padding-top: 6px; }
+  #chips { gap: 8px; }
+  .chip { padding: 5px 10px; }
+  #sql, .actions { grid-column: 1 / -1; }
+  #sql { height: 100%; min-height: 0; padding-block: 10px; resize: none; }
+  #run { padding-block: 8px; }
+  #status { line-height: 1.25; text-align: right; }
+  .hint { white-space: nowrap; }
+  .error { max-height: calc(100% - 32px); overflow: auto; }
+}
+/* Too narrow for the hint beside the timing; the Run button's tooltip still has it. */
+@media (min-width: 1100px) and (max-width: 1400px) {
+  .hint { display: none; }
+}
+@media (max-width: 760px) {
+  body { display: block; }
+  header { height: 60px; padding: 0 16px; gap: 12px; }
+  nav { padding: 12px 16px; border: 0; border-bottom: 1px solid var(--line); }
+  nav h2, .hint { display: none; }
+  #tables { display: flex; }
+  #tables button { flex: none; width: auto; }
+  main { padding: 16px; gap: 16px; }
+  .bar { flex-direction: column; align-items: stretch; gap: 12px; padding: 16px; }
+  #search { flex: none; }
+  th button, td { padding-left: 14px; padding-right: 14px; }
+}
+</style>
+</head>
+<body>
+<header><h1>blood-table</h1><span id="file"></span><span id="kind"></span></header>
+<nav aria-label="Tables"><h2>Tables</h2><div id="tables"></div></nav>
+<main>
+  <section class="card" aria-labelledby="title">
+    <div class="bar"><h2 id="title"></h2><input id="search" type="search" placeholder="Search all columns" aria-label="Search all columns" autocomplete="off" spellcheck="false"></div>
+    <div class="scroll" id="grid"></div>
+    <div class="foot" id="count" aria-live="polite"></div>
+  </section>
+  <section class="card sql" aria-labelledby="sql-title">
+    <div class="editor">
+      <h2 id="sql-title">SQL</h2>
+      <div id="chips"></div>
+      <textarea id="sql" aria-label="SQL query" spellcheck="false" autocapitalize="off"></textarea>
+      <div class="actions"><button id="run" title="Ctrl/Cmd + Enter">Run</button><span class="hint">Ctrl/Cmd + Enter</span><span id="status" role="status"></span></div>
+    </div>
+    <div class="output">
+      <div class="error" id="error" role="alert" hidden></div>
+      <div class="scroll" id="result"></div>
+    </div>
+  </section>
+</main>
+<script>
+const boot = "##
+
+/// The rest of the page: the client code that reads `boot`.
+priv const PAGE_TAIL: str = r##";
+const $ = id => document.getElementById(id);
+const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+const plural = n => n.toLocaleString("en-US") + (n === 1 ? " row" : " rows");
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  const body = await res.json().catch(() => ({ error: "The server refused the request (" + res.status + ")" }));
+  if (!res.ok) throw new Error(body.error);
+  return body;
+}
+
+/* A grid renders {columns, rows} into a scroll area, sorted and filtered. */
+function grid(host, onRender) {
+  let data = null, sort = -1, dir = 1, filter = "";
+
+  function shape(next) {
+    next.numeric = next.columns.map((_, c) =>
+      next.rows.some(r => typeof r[c] === "number") && next.rows.every(r => r[c] === null || typeof r[c] === "number"));
+    // Align decimals within a column; float noise is rounded, the title keeps the exact value.
+    next.decimals = next.columns.map((_, c) => {
+      if (!next.numeric[c]) return 0;
+      const most = next.rows.reduce((m, r) => Math.max(m, (String(r[c]).split(".")[1] || "").length), 0);
+      return most > 6 ? 4 : most;
+    });
+    // Search matches a value both as shown and as stored.
+    next.text = next.rows.map(r => r.map((v, c) => v === null ? "" : format(next, v, c) + "\n" + v).join("\n").toLowerCase());
+    return next;
+  }
+
+  function format(from, value, c) {
+    const text = String(value);
+    return from.numeric[c] && !text.includes("e") ? value.toFixed(from.decimals[c]) : text;
+  }
+
+  function order() {
+    const picked = data.rows.map((_, i) => i).filter(i => data.text[i].includes(filter));
+    if (sort < 0) return picked;
+    const numeric = data.numeric[sort];
+    return picked.sort((i, j) => {
+      const a = data.rows[i][sort], b = data.rows[j][sort];
+      if (a === null || b === null) return (a === null) - (b === null);
+      return dir * (numeric ? a - b : String(a).localeCompare(String(b), "en", { numeric: true }));
+    });
+  }
+
+  function cell(value, c) {
+    if (value === null) return el("td", "null" + (data.numeric[c] ? " num" : ""), "null");
+    const td = el("td", data.numeric[c] ? "num" : "", format(data, value, c));
+    td.title = value;
+    return td;
+  }
+
+  function render() {
+    const shown = order(), table = el("table"), head = el("tr"), body = el("tbody");
+    data.columns.forEach((name, c) => {
+      const th = el("th", data.numeric[c] ? "num" : ""), button = el("button", "", name);
+      th.dataset.col = name;
+      if (c === sort) th.setAttribute("aria-sort", dir > 0 ? "ascending" : "descending");
+      button.append(el("span", "arrow", c === sort ? (dir > 0 ? "↑" : "↓") : ""));
+      th.append(button);
+      th.onclick = () => {
+        dir = c === sort ? -dir : 1;
+        sort = c;
+        render();
+        host.querySelectorAll("th button")[c].focus({ preventScroll: true });
+      };
+      head.append(th);
+    });
+    for (const i of shown) {
+      const tr = el("tr");
+      data.rows[i].forEach((value, c) => tr.append(cell(value, c)));
+      body.append(tr);
+    }
+    const thead = el("thead");
+    thead.append(head);
+    table.append(thead, body);
+    host.replaceChildren(table);
+    if (!shown.length) host.append(el("div", "empty", filter ? "No rows match your search" : "No rows"));
+    onRender(shown.length, data);
+  }
+
+  return {
+    show(next) { data = shape(next); sort = -1; dir = 1; filter = ""; host.scrollTo(0, 0); render(); },
+    filter(text) { filter = text.trim().toLowerCase(); if (data) render(); },
+    clear() { data = null; host.replaceChildren(); },
+  };
+}
+
+const tableGrid = grid($("grid"), (shown, data) => {
+  const loaded = data.rows.length;
+  $("count").textContent = "showing " + shown.toLocaleString("en-US") + " of " + plural(loaded)
+    + (data.row_count > loaded ? " (first " + loaded.toLocaleString("en-US") + " of " + data.row_count.toLocaleString("en-US") + " in the table)" : "");
+});
+const resultGrid = grid($("result"), () => {});
+
+function showTable(rows) {
+  $("title").textContent = rows.table;
+  $("search").value = "";
+  for (const button of $("tables").children) {
+    const active = button.dataset.table === rows.table;
+    button.classList.toggle("active", active);
+    active ? button.setAttribute("aria-current", "true") : button.removeAttribute("aria-current");
+  }
+  tableGrid.show(rows);
+}
+
+let wanted = 0;
+async function openTable(name) {
+  const ticket = ++wanted;
+  try {
+    const rows = await api("/api/rows?table=" + encodeURIComponent(name));
+    if (ticket === wanted) showTable(rows);
+  } catch (e) {
+    if (ticket === wanted) showLoadError(e);
+  }
+}
+
+function showLoadError(e) {
+  tableGrid.clear();
+  $("grid").append(el("div", "empty", e.message));
+  $("count").textContent = "";
+}
+
+let latest = 0;
+async function runQuery() {
+  const ticket = ++latest;
+  try {
+    const result = await api("/api/query", { method: "POST", body: $("sql").value });
+    if (ticket !== latest) return;
+    $("error").hidden = true;
+    const cut = result.row_count > result.rows.length ? " (first " + result.rows.length.toLocaleString("en-US") + " shown)" : "";
+    $("status").textContent = plural(result.row_count) + cut + " · " + result.ms.toFixed(2) + " ms";
+    resultGrid.show(result);
+  } catch (e) {
+    if (ticket !== latest) return;
+    $("status").textContent = "";
+    $("error").textContent = e.message;
+    $("error").hidden = false;
+    resultGrid.clear();
+  }
+}
+
+const quote = name => '"' + name.replaceAll('"', '""') + '"';
+
+/* Preset queries: the sample store's schema gets its own, any other file generic ones. */
+function presets(meta, first) {
+  const names = meta.tables.map(t => t.name);
+  if (["orders", "products", "customers"].every(n => names.includes(n))) return [
+    ["Orders by status", "SELECT status, COUNT(*) AS orders,\n  ROUND(SUM(total), 2) AS revenue\nFROM orders\nGROUP BY status\nORDER BY revenue DESC"],
+    ["Top products", "SELECT p.name AS product, SUM(o.quantity) AS sold,\n  ROUND(SUM(o.total), 2) AS revenue\nFROM orders o\nJOIN products p ON p.id = o.product_id\nGROUP BY p.id, p.name\nORDER BY revenue DESC\nLIMIT 10"],
+    ["Customers per country", "SELECT country, COUNT(*) AS customers\nFROM customers\nGROUP BY country\nORDER BY customers DESC, country"],
+  ];
+  const from = "\nFROM " + quote(first.table);
+  const values = c => first.rows.map(r => r[c]).filter(v => v !== null);
+  const columns = first.columns.map((name, c) => ({ name, distinct: new Set(values(c)).size, numeric: values(c).length > 0 && values(c).every(v => typeof v === "number") }));
+  const group = columns.filter(c => !c.numeric && c.distinct > 1).sort((a, b) => a.distinct - b.distinct).slice(0, 2);
+  const measure = columns.find(c => c.numeric && !/(^|_)id$/i.test(c.name));
+  const list = group.map(g => ["Rows by " + g.name, "SELECT " + quote(g.name) + ", COUNT(*) AS row_count"
+    + (measure ? ",\n  SUM(" + quote(measure.name) + ") AS total" : "") + from + "\nGROUP BY " + quote(g.name) + "\nORDER BY row_count DESC"]);
+  if (measure) list.push(["Top by " + measure.name, "SELECT *" + from + "\nORDER BY " + quote(measure.name) + " DESC\nLIMIT 10"]);
+  list.push(["Count rows", "SELECT COUNT(*) AS row_count" + from], ["First 10 rows", "SELECT *" + from + "\nLIMIT 10"], ["List schema", "SELECT type, name, sql\nFROM sqlite_schema"]);
+  return list.slice(0, 3);
+}
+
+function markChip() {
+  for (const chip of $("chips").children) chip.classList.toggle("active", chip.dataset.sql === $("sql").value);
+}
+
+function start(meta, first) {
+  document.title = meta.file + " · blood-table";
+  $("file").textContent = meta.file;
+  $("kind").textContent = meta.kind === "csv" ? "CSV" : "SQLite";
+  for (const table of meta.tables) {
+    const button = el("button");
+    button.dataset.table = table.name;
+    button.append(el("span", "", table.name), el("span", "badge", table.rows === null ? "?" : table.rows.toLocaleString("en-US")));
+    button.onclick = () => openTable(table.name);
+    $("tables").append(button);
+  }
+  if (!first) return meta.tables.length ? openTable(meta.tables[0].name) : showLoadError(new Error("This file has no tables"));
+  showTable(first);
+  for (const [label, sql] of presets(meta, first)) {
+    const chip = el("button", "chip", label);
+    chip.dataset.sql = sql;
+    chip.onclick = () => { $("sql").value = sql; markChip(); runQuery(); };
+    $("chips").append(chip);
+  }
+  $("chips").firstChild.click();
+}
+
+$("search").oninput = e => tableGrid.filter(e.target.value);
+$("sql").oninput = markChip;
+$("run").onclick = runQuery;
+$("sql").onkeydown = e => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runQuery(); }
+};
+if (boot) start(boot.meta, boot.rows);
+else api("/api/meta").then(meta => start(meta, null)).catch(showLoadError);
+</script>
+</body>
+</html>
+"##
